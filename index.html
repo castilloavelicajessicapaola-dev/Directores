@@ -15,6 +15,9 @@
 .school-filters{display:grid;grid-template-columns:repeat(3,minmax(0,190px));gap:12px;margin:14px 0}.school-grid{table-layout:fixed}.school-grid th:first-child{width:108px}.school-grid th[scope=row]{background:#f1f5fa;font-size:13px;white-space:nowrap}.school-grid td{border-left:1px solid var(--line);height:56px;overflow-wrap:anywhere}.school-grid th{overflow-wrap:anywhere}.school-screen .school-grid tr>:first-child{position:sticky;left:0;z-index:1}.school-print{display:none}.school-print-title{font-size:21px;margin:0 0 6px}.school-print-meta{margin:0 0 12px;color:#34435d}.school-grid .free-cell{color:#526581;font-size:13px}.school-grid .badge{white-space:normal}
 @media(max-width:550px){.school-filters{grid-template-columns:minmax(0,1fr)}}
 @media print{.school-screen{display:none!important}.school-print{display:block}.school-print section+section{break-before:page}.school-grid{min-width:0!important;font-size:10px}.school-grid td{height:auto}.school-grid th:first-child{width:78px}.school-grid th[scope=row],.school-grid .badge,.school-grid .free-cell{font-size:10px}.school-grid .lesson{min-width:0}.school-grid .lesson small{color:#253249}}
+.proposal-metrics{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:14px 0}.proposal-metrics section{border:1px solid var(--line);border-radius:9px;padding:12px}.proposal-metrics h3,.proposal-metrics p{margin:0}.proposal-metrics h3{margin-bottom:5px}.proposal-diff{max-height:340px;overflow:auto;margin:10px 0}.proposal-diff table{min-width:560px}.proposal-diff th{position:sticky;top:0}.proposal-diff td{overflow-wrap:anywhere}#schedule-proposal{width:min(880px,calc(100% - 24px))}
+#swap-editor{width:min(760px,calc(100% - 24px))}.swap-summary{overflow-wrap:anywhere}.swap-compare{margin-top:14px}.swap-compare .data{min-width:485px}
+.coverage-list{display:grid;gap:12px}.coverage-card{margin-bottom:0}.coverage-card h2{font-size:18px}.coverage-options{display:grid;gap:6px;list-style:none;padding:0;margin:8px 0 12px}.coverage-options li{display:flex;align-items:center;gap:8px;flex-wrap:wrap;overflow-wrap:anywhere}.coverage-unavailable summary{font-weight:650;cursor:pointer;padding:5px 0}.coverage-unavailable li{margin:5px 0}.coverage-note{background:#eef3fa;color:#334e6f}.coverage-options .badge{font-size:12px}.coverage-card p{margin-bottom:8px}@media print{.coverage-card{break-inside:avoid-page;margin-bottom:10px;padding-bottom:9px;border-bottom:1px solid #ddd}.coverage-list{display:block}.coverage-unavailable{display:none}.coverage-options{display:block}.coverage-options li{margin-bottom:3px}}
 </style>
 </head>
 <body>
@@ -22,7 +25,7 @@
 <aside>
   <div class="brand"><div class="mark" aria-hidden="true">D</div><div><b>DIRECTORES</b><small>Gestión escolar</small></div></div>
   <nav aria-label="Menú principal" id="nav">
-    <button data-page="home">Inicio</button><button data-page="catalog">Catálogos</button><button data-page="loads">Carga lectiva</button><button data-page="blocks">Disponibilidad</button><button data-page="schedule">Horarios</button><button data-page="settings">Configuración</button>
+    <button data-page="home">Inicio</button><button data-page="catalog">Catálogos</button><button data-page="loads">Carga lectiva</button><button data-page="blocks">Disponibilidad</button><button data-page="schedule">Horarios</button><button data-page="coverage">Coberturas</button><button data-page="settings">Configuración</button>
   </nav>
 </aside>
 <main>
@@ -71,11 +74,32 @@
   <div id="pending-review-content"></div>
   <div class="actions dialog-actions"><button type="button" class="button" data-action="close-review">Cerrar</button></div>
 </dialog>
+<dialog id="schedule-proposal" aria-labelledby="proposal-title">
+  <h2 id="proposal-title">Vista previa del horario</h2>
+  <div id="proposal-content"></div>
+  <div class="actions dialog-actions">
+    <button type="button" class="button" data-action="cancel-proposal">Cerrar</button>
+    <button type="button" class="button primary" id="apply-proposal" data-action="apply-proposal">Aplicar propuesta</button>
+  </div>
+</dialog>
+<dialog id="swap-editor" aria-labelledby="swap-title">
+  <form id="swap-form">
+    <h2 id="swap-title">Intercambiar clases</h2>
+    <p id="swap-source" class="swap-summary"></p>
+    <div id="swap-options"></div>
+    <div id="swap-preview" class="swap-compare" aria-live="polite"></div>
+    <div class="actions dialog-actions">
+      <button type="button" class="button" data-action="cancel-swap">Cancelar</button>
+      <button type="submit" class="button primary" id="swap-save">Confirmar intercambio</button>
+    </div>
+  </form>
+</dialog>
 <script>
 'use strict';
 const DAYS = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes'];
 const SHIFTS = {M: 'Matutino', V: 'Vespertino'};
 const KEY = 'directores-v1';
+const SCHEDULE_HISTORY_LABELS = {assign:'Asignación manual', edit:'Ajuste de una clase', swap:'Intercambio de clases', generate:'Generación de horario', remove:'Clase retirada del horario'};
 const NAMES = {teachers:'Docentes', groups:'Grupos', subjects:'Asignaturas', rooms:'Espacios'};
 const SINGULAR = {teachers:'Docente', groups:'Grupo', subjects:'Asignatura', rooms:'Espacio'};
 const LOAD_HEADERS = ['Docente','Grupo','Turno','Asignatura','Módulos semanales','Espacio'];
@@ -121,8 +145,11 @@ function resources(load) {
 function isBlocked(context, load, candidate) {
   return resources(load).some(([kind,id]) => context.blocks[kind].get(id)?.some(block => overlap(block,candidate)));
 }
+function sharesResource(load,other) {
+  return load.teacher===other.teacher || load.group===other.group || (load.room && load.room===other.room);
+}
 function collides(load, candidate, other, otherSlot) {
-  return (load.teacher === other.teacher || load.group === other.group || (load.room && load.room === other.room)) && overlap(candidate,otherSlot);
+  return Boolean(sharesResource(load,other)) && overlap(candidate,otherSlot);
 }
 function validatePlacements(data, proposed) {
   const context = catalogContext(data);
@@ -141,9 +168,9 @@ function validatePlacements(data, proposed) {
   return {valid:accepted.map(entry => entry.item), removed};
 }
 
-function generate(data, duration = 1150) {
+function generate(data, duration = 1150, retainCurrent = false) {
   const context = catalogContext(data);
-  const locked = data.placements.filter(item => item.locked);
+  const protectedPlacements = retainCurrent ? data.placements : data.placements.filter(item => item.locked);
   let best = [...data.placements];
   const total = data.loads.reduce((sum,load) => sum+load.count,0);
   const periods = {M:slots(data,'M'),V:slots(data,'V')};
@@ -161,14 +188,14 @@ function generate(data, duration = 1150) {
     const shift = context.groups.get(load.group).shift;
     const options = periods[shift].filter(option=>!isBlocked(context,load,option));
     const [teacher,group,room=-1] = resources(load).map(([kind,id])=>resourceIndex.get(`${kind}:${id}`)*DAYS.length);
-    const fixed = locked.filter(item=>item.load===load.id)
+    const fixed = protectedPlacements.filter(item=>item.load===load.id)
       .map(item=>periods[shift][item.day*data.modules[shift].length+item.module]);
     return {load,options,teacher,group,room,fixed,left:load.count-fixed.length};
   });
   const deadline = performance.now()+duration;
   for (let attempt=0; attempt<110 && performance.now()<deadline; attempt++) {
     const occupied = new Uint32Array(resourceIndex.size*DAYS.length);
-    const placed = [...locked];
+    const placed = [...protectedPlacements];
     const tasks = [];
     function occupy(task,option) {
       const day = option.day;
@@ -242,8 +269,17 @@ function validateBackup(data) {
   }
   if (data.blocks.some(item => !['teachers','groups','rooms'].includes(item.kind) || !byId(data,item.kind,item.target) ||
     !shift(item.shift) || !Number.isInteger(item.module) || !slot(data,item.shift,item.day,item.module))) fail();
-  if (data.placements.some(item => !identifier(item.load) || typeof item.locked!=='boolean' || !Number.isInteger(item.module))) fail();
+  const validPlacement = item => item && identifier(item.load) && typeof item.locked==='boolean' &&
+    Number.isInteger(item.day) && Number.isInteger(item.module);
+  if (data.placements.some(item => !validPlacement(item))) fail();
   if (validatePlacements(data,data.placements).removed.length) fail();
+  const history=data.scheduleHistory;
+  if (Object.hasOwn(data,'scheduleHistory') && (
+    !history || !Object.hasOwn(SCHEDULE_HISTORY_LABELS,history.action) || !['undo','redo'].includes(history.direction) ||
+    !Array.isArray(history.other) || history.other.some(item=>!validPlacement(item)) ||
+    history.basis!==scheduleBasis(data) ||
+    validatePlacements(data,history.other).removed.length
+  )) delete data.scheduleHistory;
   return data;
 }
 function example() {
@@ -261,15 +297,16 @@ function example() {
     {id:'b3',kind:'groups',target:'g3',shift:'V',day:4,module:6}];
   return data;
 }
-let data = initial(), startupError = '';
+let data = initial(), startupError = '', knownStorage;
 try {
-  const stored = localStorage.getItem(KEY);
-  if (stored) data = validateBackup(JSON.parse(stored));
+  knownStorage = localStorage.getItem(KEY);
+  if (knownStorage) data = validateBackup(JSON.parse(knownStorage));
 } catch {
   startupError = 'No se pudieron leer los datos guardados. Puedes abrir un respaldo desde Configuración.';
 }
 let page = 'home', tab = 'teachers', scope = 'groups', selected = '', editorSave, changeEditor;
 let schoolShift='M', schoolDay=0;
+let coverageTeacher='', coverageDay=0;
 const SCHOOL_SCOPES=[['groups','Grupo'],['teachers','Docente'],['rooms','Espacio'],['school','Toda la escuela']];
 const groupOrder = new Intl.Collator('es-MX',{numeric:true});
 let reportSelection, notice = startupError, isError = Boolean(startupError);
@@ -286,8 +323,13 @@ function save(next, success, checkSchedule=false) {
     next.placements = result.valid;
     if (result.removed.length) success += ` Quedaron ${result.removed.length} módulo(s) por reasignar.`;
   }
+  if (next.scheduleHistory && next.scheduleHistory.basis!==scheduleBasis(next)) {
+    delete next.scheduleHistory;
+  }
   try {
-    localStorage.setItem(KEY,JSON.stringify(next));
+    const serialized=JSON.stringify(next);
+    localStorage.setItem(KEY,serialized);
+    knownStorage=serialized;
     message(success);
   } catch {
     message('Cambios disponibles en esta sesión. El navegador no pudo guardarlos. Descarga un respaldo antes de cerrar.',true);
@@ -430,13 +472,85 @@ function scheduleView() {
     (isSchool ? selectField('Turno','school-shift',Object.entries(SHIFTS),schoolShift,'id="school-shift"')+
         selectField('Día','school-day',dayEntries,schoolDay,'id="school-day"') :
       selectField('Seleccionar','selected',items.length ? items : [['','Sin registros']],selected,'id="selected"'));
+  const history=data.scheduleHistory;
+  const historyLabel=history ? SCHEDULE_HISTORY_LABELS[history.action] : '';
+  const historyButton=history ? btn(history.direction==='undo' ? 'Deshacer último cambio' : 'Rehacer último cambio','toggle-schedule-history') : '';
   return intro('Horarios','Genera el horario semanal o ajusta un módulo haciendo clic en su tarjeta.')+
-    `<section class="panel no-print"><div class="actions">${btn('Generar horario','generate','primary')}${btn('Asignar módulo','move')}${pending ? '<a class="button" href="#pending-loads">Ver pendientes</a>' : ''}${reportButtons}</div>
+    `<section class="panel no-print"><div class="actions">${btn('Generar horario','generate','primary')}${btn('Asignar módulo','move')}${historyButton}${pending ? '<a class="button" href="#pending-loads">Ver pendientes</a>' : ''}${reportButtons}</div>
+    ${history ? `<p class="muted legend">${history.direction==='undo' ? 'Último cambio' : 'Cambio deshecho'} · ${historyLabel}</p>` : ''}
     <div class="${isSchool ? 'school-filters' : 'filters'}">${filters}</div>
     <p class="legend"><strong>${data.placements.length} asignados · ${pending} pendientes</strong> en toda la escuela. Los módulos fijados se conservan al generar.</p></section>
     ${!isSchool ? `<header class="report-title"><h1>${esc(data.school)}</h1><p>${esc(data.cycle)} · ${esc(labelOf(data,scope,selected))}</p></header>` : ''}${periods}
     ${unassigned.length ? `<section class="panel no-print" id="pending-loads"><h2>Asignaciones pendientes de la escuela</h2>${gridTable(['Asignación','Módulos pendientes','Acciones'],unassigned.map(load=>[
       esc(loadLabel(load)),load.count-(assigned.get(load.id) ?? 0),`<div class="actions">${btn('Revisar huecos','review-pending','small',load.id)}${btn('Asignar','move','small',load.id)}</div>`]))}</section>` : ''}`;
+}
+function coverageForDay(info,teacherId,day) {
+  const context=catalogContext(info);
+  const classes=new Map(), assignments=new Map();
+  for (const teacher of info.teachers) {
+    classes.set(teacher.id,[]);
+    assignments.set(teacher.id,{subjects:new Set(),shifts:new Set()});
+  }
+  for (const load of info.loads) {
+    const profile=assignments.get(load.teacher);
+    profile.subjects.add(load.subject);
+    profile.shifts.add(context.groups.get(load.group).shift);
+  }
+  for (const item of info.placements) {
+    if (item.day!==day) continue;
+    const load=context.loads.get(item.load);
+    const period=slot(info,context.groups.get(load.group).shift,item.day,item.module);
+    classes.get(load.teacher).push({load,period});
+  }
+  const agenda=classes.get(teacherId) ?? [];
+  const teachers=info.teachers.filter(teacher=>teacher.id!==teacherId);
+  return agenda.sort((a,b)=>a.period.start-b.period.start).map(entry=>{
+    const {load,period}=entry;
+    const available=[], unavailable=[];
+    for (const teacher of teachers) {
+      const profile=assignments.get(teacher.id);
+      const blocked=context.blocks.teachers.get(teacher.id)?.some(block=>overlap(block,period));
+      const overlaps=classes.get(teacher.id).filter(other=>overlap(other.period,period));
+      const sameShift=profile.shifts.has(period.shift);
+      const sameSubject=profile.subjects.has(load.subject);
+      if (blocked || overlaps.length) unavailable.push({teacher,blocked,overlaps});
+      else available.push({teacher,sameShift,sameSubject});
+    }
+    available.sort((a,b)=>Number(b.sameShift)-Number(a.sameShift) ||
+      Number(b.sameSubject)-Number(a.sameSubject) || groupOrder.compare(a.teacher.name,b.teacher.name));
+    unavailable.sort((a,b)=>groupOrder.compare(a.teacher.name,b.teacher.name));
+    return {...entry,available,unavailable};
+  });
+}
+function coverageView() {
+  const header=intro('Coberturas','Consulta qué docentes tienen disponibilidad para cubrir las clases de un compañero.');
+  const teachers=entries('teachers').sort((a,b)=>groupOrder.compare(a[1],b[1]));
+  if (!teachers.length) return header+empty('Registra los docentes en Catálogos para consultar coberturas.');
+  if (!teachers.some(([id])=>id===coverageTeacher)) coverageTeacher=teachers[0][0];
+  const agenda=coverageForDay(data,coverageTeacher,coverageDay);
+  const teacher=labelOf(data,'teachers',coverageTeacher);
+  const agendaMarkup=agenda.map(({load,period,available,unavailable})=>{
+    const room=labelOf(data,'rooms',load.room);
+    const options=available.map(({teacher,sameShift,sameSubject})=>`<li><strong>${esc(teacher.name)}</strong>
+      ${sameSubject ? '<span class="badge">Imparte la asignatura</span>' : ''}
+      ${!sameShift ? '<span class="badge coverage-note">Sin carga en este turno</span>' : ''}</li>`).join('');
+    const unavailableNames=unavailable.map(({teacher,blocked,overlaps})=>{
+      const reasons=overlaps.map(other=>`Clase de ${labelOf(data,'subjects',other.load.subject)} con ${labelOf(data,'groups',other.load.group)} (${other.period.from}–${other.period.to})`);
+      if (blocked) reasons.push('Bloqueo de disponibilidad');
+      return `<li><strong>${esc(teacher.name)}</strong> · ${esc(reasons.join(' · '))}</li>`;
+    }).join('');
+    return `<article class="panel coverage-card"><div class="heading-row"><h2>${period.from}–${period.to} · ${esc(labelOf(data,'subjects',load.subject))}</h2>
+      <span class="badge">${available.length} ${available.length===1 ? 'docente disponible' : 'docentes disponibles'}</span></div>
+      <p class="muted">${esc(labelOf(data,'groups',load.group))}${room ? ` · ${esc(room)}` : ''}</p>
+      ${options ? `<ul class="coverage-options">${options}</ul>` : '<p>No hay docentes sin clase ni bloqueo para este módulo.</p>'}
+      ${unavailable.length ? `<details class="coverage-unavailable"><summary>Ver docentes ocupados o bloqueados (${unavailable.length})</summary><ul>${unavailableNames}</ul></details>` : ''}</article>`;
+  }).join('');
+  return header+`<section class="panel no-print"><div class="filters">${selectField('Docente a cubrir','coverage-teacher',teachers,coverageTeacher,'id="coverage-teacher"')}
+    ${selectField('Día','coverage-day',dayEntries,coverageDay,'id="coverage-day"')}</div>
+    <p class="muted">La consulta usa las clases programadas y los bloqueos de ambos turnos. Confirma con el docente su disponibilidad para cubrir.</p>
+    ${agenda.length ? btn('Imprimir consulta / Guardar PDF','print') : ''}</section>
+    <header class="report-title"><h1>${esc(data.school)}</h1><p>${esc(data.cycle)} · Consulta de coberturas · ${DAYS[coverageDay]} · ${esc(teacher)}</p></header>
+    ${agendaMarkup ? `<div class="coverage-list">${agendaMarkup}</div>` : empty('El docente seleccionado no tiene clases programadas ese día.')}`;
 }
 function settingsView() {
   return intro('Configuración','Personaliza la escuela, el ciclo escolar y las horas de clase por turno.')+
@@ -454,7 +568,7 @@ function render() {
     if (button.dataset.page===page) button.setAttribute('aria-current','page');
     else button.removeAttribute('aria-current');
   }
-  $('view').innerHTML = {home:homeView,catalog:catalogView,loads:loadsView,blocks:blocksView,schedule:scheduleView,settings:settingsView}[page]();
+  $('view').innerHTML = {home:homeView,catalog:catalogView,loads:loadsView,blocks:blocksView,schedule:scheduleView,coverage:coverageView,settings:settingsView}[page]();
   drawNotice();
 }
 function openEditor(title,fields,submit,change=null) {
@@ -669,7 +783,7 @@ function editPlacement(key, suggested=null) {
     selectField('Asignación','load',available.map(item=>[item.id,loadLabel(item)]),load.id)+
     selectField('Día','day',dayEntries,current?.day ?? suggested?.day ?? 0)+selectField('Módulo','module',moduleEntries(shiftOf(load)),current?.module ?? suggested?.module ?? 0)+
     `<label class="check"><input name="locked" type="checkbox" ${!current || current.locked ? 'checked' : ''}> Fijar para futuras generaciones</label>`+
-    (current ? `<div>${btn('Quitar del horario','unschedule','danger',key)}</div>` : ''),
+    (current ? `<div class="actions">${btn('Intercambiar con otra clase','open-swap','',key)}${btn('Quitar del horario','unschedule','danger',key)}</div>` : ''),
     values=>{
       const load=byId(data,'loads',values.get('load'));
       const entry={load:load.id,day:Number(values.get('day')),module:Number(values.get('module')),locked:values.has('locked')};
@@ -681,7 +795,7 @@ function editPlacement(key, suggested=null) {
         return collides(load,candidate,other,slot(data,shiftOf(other),item.day,item.module));
       });
       if (conflict) throw Error(`Cruce con ${loadLabel(context.loads.get(conflict.load))}.`);
-      return save({...data,placements:[...otherEntries,entry]},'Módulo guardado.');
+      return saveSchedule([...otherEntries,entry],'Módulo guardado.',current ? 'edit' : 'assign');
     },
     event=>{
       if (event.target.name==='load') {
@@ -689,6 +803,77 @@ function editPlacement(key, suggested=null) {
         fields.module.innerHTML=opts(moduleEntries(shiftOf(byId(data,'loads',fields.load.value))));
       }
     });
+}
+let swap=null;
+function timeAndDay(period) {
+  return `${DAYS[period.day]} ${period.from}–${period.to}`;
+}
+function swapOptions(info,key) {
+  const context=catalogContext(info);
+  const placed=info.placements.map(item=>{
+    const load=context.loads.get(item.load);
+    return {item,load,period:slot(info,context.groups.get(load.group).shift,item.day,item.module)};
+  });
+  const origin=placed.find(entry=>placementKey(entry.item)===key);
+  if (!origin) return null;
+  function fits(load,period,other) {
+    return !isBlocked(context,load,period) && !placed.some(entry=>
+      entry!==origin && entry!==other && collides(load,period,entry.load,entry.period));
+  }
+  const matches=placed.filter(entry=>entry!==origin && entry.load.id!==origin.load.id &&
+    entry.period.shift===origin.period.shift && sharesResource(origin.load,entry.load) &&
+    fits(origin.load,entry.period,entry) && fits(entry.load,origin.period,entry))
+    .sort((a,b)=>a.period.day-b.period.day || a.period.start-b.period.start);
+  return {origin,matches};
+}
+function swapClassLabel(entry) {
+  const room=labelOf(data,'rooms',entry.load.room);
+  return loadLabel(entry.load)+(room ? ` · ${room}` : '')+(entry.item.locked ? ' · Fijada' : '');
+}
+function renderSwapPreview() {
+  const {origin,matches}=swap;
+  const choice=matches[Number($('swap-target').value)];
+  const preview=gridTable(['Clase','Horario actual','Nuevo horario'],[
+    [esc(swapClassLabel(origin)),timeAndDay(origin.period),timeAndDay(choice.period)],
+    [esc(swapClassLabel(choice)),timeAndDay(choice.period),timeAndDay(origin.period)]
+  ]);
+  $('swap-preview').innerHTML=preview+
+    (origin.item.locked || choice.item.locked ? '<p class="muted">Las clases fijadas conservarán esa condición en su nueva hora.</p>' : '');
+}
+function openSwap(key) {
+  const result=swapOptions(data,key);
+  if (!result) return;
+  swap={source:data,...result};
+  const {origin,matches}=swap;
+  $('swap-source').innerHTML=`<strong>${esc(swapClassLabel(origin))}</strong> · ${timeAndDay(origin.period)}`;
+  $('swap-preview').textContent='';
+  $('swap-options').innerHTML=matches.length ?
+    '<p class="muted">Estas clases del mismo turno comparten docente, grupo o espacio. Las dos clases pueden cambiar de horario sin cruces ni bloqueos.</p>'+
+    selectField('Clase para intercambiar','swap-target',matches.map((item,index)=>[index,`${timeAndDay(item.period)} · ${swapClassLabel(item)}`]),0,'id="swap-target"') :
+    '<p class="notice">No hay clases compatibles para intercambiar en este turno. Puedes volver al horario y mover la clase a un módulo libre.</p>';
+  $('swap-save').hidden=!matches.length;
+  if (matches.length) renderSwapPreview();
+  $('editor').close();
+  $('swap-editor').showModal();
+}
+function saveSwap(event) {
+  event.preventDefault();
+  if (!swap?.matches.length) return;
+  const {origin,matches,source}=swap;
+  const choice=matches[Number($('swap-target').value)];
+  if (!choice) return;
+  $('swap-editor').close();
+  if (data!==source || storageChanged()) {
+    message('Los datos del horario cambiaron. Recarga la página y vuelve a elegir las clases.',true);
+  } else {
+    const placements=data.placements.map(item=>{
+      const target=item===origin.item ? choice.item : item===choice.item ? origin.item : null;
+      return target ? {...item,day:target.day,module:target.module} : item;
+    });
+    saveSchedule(placements,'Intercambio guardado. Las dos clases cambiaron de horario.','swap');
+  }
+  swap=null;
+  render();
 }
 function reviewCandidates(info,load) {
   const context=catalogContext(info);
@@ -761,14 +946,119 @@ function openPendingReview(id) {
       <details class="review-details"><summary>Ver el motivo de cada módulo no disponible</summary>${gridTable(['Día','Hora','Motivo'],detailRows)}</details></section>` : ''}`;
   $('pending-review').showModal();
 }
+let suggestion=null;
+function placementKey({load,day,module}) {
+  return `${load}:${day}:${module}`;
+}
+function sameSchedulePositions(left,right) {
+  if (left.length!==right.length) return false;
+  const keys=new Map(left.map(item=>[placementKey(item),item.locked]));
+  return right.every(item=>keys.get(placementKey(item))===item.locked);
+}
+function scheduleBasis(info) {
+  const groupShifts=info.groups.map(({id,shift})=>[id,shift]);
+  const placements=info.placements.map(item=>`${placementKey(item)}:${Number(item.locked)}`).sort();
+  return JSON.stringify([groupShifts,info.modules,info.loads,info.blocks,placements]);
+}
+function saveScheduleSnapshot(placements,action,direction,success) {
+  const next={...data,placements};
+  next.scheduleHistory={other:data.placements,action,direction,basis:scheduleBasis(next)};
+  return save(next,success);
+}
+function saveSchedule(placements,success,action) {
+  if (sameSchedulePositions(data.placements,placements)) {
+    message('El horario ya tiene esos valores.');
+    return true;
+  }
+  return saveScheduleSnapshot(placements,action,'undo',success);
+}
+function toggleScheduleHistory() {
+  const history=data.scheduleHistory;
+  if (!history) return;
+  if (storageChanged()) {
+    message('El horario cambió en otra pestaña. Recarga la página para ver la versión más reciente.',true);
+  } else {
+    const undo=history.direction==='undo';
+    saveScheduleSnapshot(history.other,history.action,undo ? 'redo' : 'undo',
+      undo ? 'Se recuperó el horario anterior.' : 'Se volvió a aplicar el cambio.');
+  }
+  render();
+}
+function scheduleChanges(previous,proposed) {
+  const priorKeys=new Set(previous.map(placementKey)), proposedKeys=new Set(proposed.map(placementKey));
+  const byLoad=new Map();
+  function collect(placements,ignore,field) {
+    for (const item of placements) {
+      if (ignore.has(placementKey(item))) continue;
+      if (!byLoad.has(item.load)) byLoad.set(item.load,{before:[],after:[]});
+      byLoad.get(item.load)[field].push(item);
+    }
+  }
+  collect(previous,proposedKeys,'before');
+  collect(proposed,priorKeys,'after');
+  const changes=[];
+  const order=(a,b)=>a.day-b.day || a.module-b.module;
+  for (const [load,{before,after}] of byLoad) {
+    before.sort(order);
+    after.sort(order);
+    for (let i=0;i<Math.max(before.length,after.length);i++) {
+      const type=before[i] && after[i] ? 'moved' : after[i] ? 'added' : 'removed';
+      changes.push({load,type,before:before[i],after:after[i]});
+    }
+  }
+  return changes;
+}
 function generateSchedule() {
-  if (!data.loads.length) { message('Agrega la carga lectiva antes de generar el horario.',true); return; }
-  const placement = generate(data);
+  if (!data.loads.length) { message('Agrega la carga lectiva antes de generar el horario.',true); drawNotice(); return; }
   const total = data.loads.reduce((sum,load)=>sum+load.count,0);
-  const pending=total-placement.length;
-  save({...data,placements:placement},pending ?
-    `Se asignaron ${placement.length} de ${total} módulos. Revisa las asignaciones pendientes y la disponibilidad.` :
-    `Horario completo. Se asignaron los ${total} módulos sin cruces.`);
+  const previous=data.placements;
+  let proposed=previous;
+  if (previous.length<total) {
+    if (previous.length) proposed=generate(data,420,true);
+    if (proposed.length<total) {
+      const flexible=generate(data);
+      if (flexible.length>proposed.length) proposed=flexible;
+    }
+  }
+  const changes=scheduleChanges(previous,proposed);
+  suggestion=changes.length ? {source:data,proposed,total} : null;
+  const labels={added:'Nuevo',moved:'Cambia de hora',removed:'Queda pendiente'};
+  const totals={added:0,moved:0,removed:0};
+  const rows=changes.map(change=>{
+    totals[change.type]++;
+    const load=byId(data,'loads',change.load), shift=byId(data,'groups',load.group).shift;
+    const format=item=>item ? `${DAYS[item.day]} ${slotLabel(shift,item.module)}` : '—';
+    return [esc(loadLabel(load)),format(change.before),format(change.after),labels[change.type]];
+  });
+  const fixed=previous.filter(placement=>placement.locked).length;
+  const summary=(title,assigned)=>`<section><h3>${title}</h3><p>${assigned} de ${total} módulos asignados</p><p class="muted">${total-assigned} pendientes</p></section>`;
+  const comparison=changes.length ?
+    `<div class="actions"><span class="badge">${totals.added} ${totals.added===1 ? 'módulo nuevo' : 'módulos nuevos'}</span><span class="badge">${totals.moved} ${totals.moved===1 ? 'cambio de hora' : 'cambios de hora'}</span><span class="badge">${totals.removed} ${totals.removed===1 ? 'módulo sin recolocar' : 'módulos sin recolocar'}</span></div>
+    <div class="proposal-diff">${gridTable(['Asignación','Hora actual','Hora propuesta','Cambio'],rows)}</div>` :
+    `<p class="notice">${previous.length===total ? 'El horario actual ya tiene todos los módulos asignados.' : 'La búsqueda no encontró una propuesta que asigne más módulos.'}</p>`;
+  $('proposal-content').innerHTML=`<div class="proposal-metrics">${summary('Horario actual',previous.length)}${summary('Propuesta',proposed.length)}</div>
+    ${fixed ? `<p class="muted">${fixed===1 ? 'Se conserva el módulo fijado.' : `Se conservan los ${fixed} módulos fijados.`}</p>` : ''}${comparison}`;
+  $('apply-proposal').hidden=!suggestion;
+  $('schedule-proposal').showModal();
+}
+function storageChanged() {
+  try { return knownStorage!==undefined && localStorage.getItem(KEY)!==knownStorage; } catch { return false; }
+}
+function applyScheduleProposal() {
+  if (!suggestion) return;
+  const {source,proposed,total}=suggestion;
+  const otherTab=storageChanged();
+  $('schedule-proposal').close();
+  suggestion=null;
+  if (data!==source || otherTab) {
+    message('Los datos cambiaron desde que se abrió este horario. Recarga la página y vuelve a generar la propuesta.',true);
+  } else {
+    const pending=total-proposed.length;
+    saveSchedule(proposed,pending ?
+      `Propuesta aplicada. Se asignaron ${proposed.length} de ${total} módulos.` :
+      `Horario completo. Se asignaron los ${total} módulos sin cruces.`,'generate');
+  }
+  render();
 }
 function download(name,text,type) {
   const url=URL.createObjectURL(new Blob([text],{type}));
@@ -1029,6 +1319,12 @@ document.addEventListener('click',event=>{
   if (!button || (!button.dataset.page && !button.dataset.action)) return;
   const {action,key}=button.dataset;
   if (action==='close') { $('editor').close(); return; }
+  if (action==='open-swap') { openSwap(key); return; }
+  if (action==='cancel-swap') { $('swap-editor').close(); return; }
+  if (action==='generate') { message(''); drawNotice(); generateSchedule(); return; }
+  if (action==='cancel-proposal') { $('schedule-proposal').close(); return; }
+  if (action==='apply-proposal') { applyScheduleProposal(); return; }
+  if (action==='toggle-schedule-history') { toggleScheduleHistory(); return; }
   if (action==='close-review') { $('pending-review').close(); return; }
   if (action==='review-pending') { openPendingReview(key); return; }
   if (action==='use-pending-slot') {
@@ -1069,11 +1365,19 @@ document.addEventListener('click',event=>{
   if (action==='unschedule') {
     if (!confirm('¿Quitar este módulo del horario? Volverá a quedar pendiente.')) return;
     const [id,day,module]=key.split(':');
-    save({...data,placements:data.placements.filter(item=>item.load!==id || item.day!==Number(day) || item.module!==Number(module))},'Módulo pendiente de reasignación.');
+    const placements=data.placements.filter(item=>item.load!==id || item.day!==Number(day) || item.module!==Number(module));
+    saveSchedule(placements,'Módulo pendiente de reasignación.','remove');
     $('editor').close();
   }
-  if (action==='generate') generateSchedule();
   if ($('editor').open) drawNotice(); else render();
+});
+$('schedule-proposal').addEventListener('close',()=>{
+  if (!$('schedule-proposal').open) suggestion=null;
+});
+$('swap-options').addEventListener('change',renderSwapPreview);
+$('swap-form').addEventListener('submit',saveSwap);
+$('swap-editor').addEventListener('close',()=>{
+  if (!$('swap-editor').open) swap=null;
 });
 $('editor-form').addEventListener('change',event=>changeEditor?.(event));
 $('editor-form').addEventListener('submit',event=>{
@@ -1096,6 +1400,8 @@ $('view').addEventListener('change',event=>{
   if (event.target.id==='selected') {selected=event.target.value; render(); $('selected').focus();}
   if (event.target.id==='school-shift') {schoolShift=event.target.value; render(); $('school-shift').focus();}
   if (event.target.id==='school-day') {schoolDay=Number(event.target.value); render(); $('school-day').focus();}
+  if (event.target.id==='coverage-teacher') {coverageTeacher=event.target.value; render(); $('coverage-teacher').focus();}
+  if (event.target.id==='coverage-day') {coverageDay=Number(event.target.value); render(); $('coverage-day').focus();}
 });
 $('restore').addEventListener('change',async event=>{
   const file=event.target.files[0];
